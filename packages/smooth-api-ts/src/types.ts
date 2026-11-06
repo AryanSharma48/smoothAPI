@@ -107,6 +107,54 @@ export interface FailureContext {
   isCircuitOpen: boolean;
 }
 
+export interface KeyRotationEvent {
+  fromIndex: number;
+  fromLabel: string;
+  toIndex: number;
+  toLabel: string;
+  status: number;
+  cooldownMs: number;
+  url: string;
+  domain: string;
+}
+
+export interface ApiKeyPoolConfig {
+  /**
+   * List of direct API key strings or environment variable names
+   * (if a string matches a populated env var in `process.env` or `env`, its value is resolved).
+   */
+  keys?: string[];
+  /**
+   * Explicit environment variable names to resolve from `process.env` (or `env`).
+   */
+  envNames?: string[];
+  /**
+   * Prefix to auto-discover environment variables (e.g. `'OPENAI_API_KEY_'`),
+   * sorted in natural alphanumeric order (`_1`, `_2`, ..., `_10`).
+   */
+  envPrefix?: string;
+  /**
+   * Quarantine duration in ms when a key reaches its rate or quota limit
+   * (default: 86_400_000 = 1 day / 24 hours).
+   * Overridden by a positive integer `Retry-After` header on HTTP 429 responses.
+   */
+  cooldownMs?: number;
+  /**
+   * HTTP status codes that trigger key rotation (default: `[429, 402, 403]`).
+   */
+  rotateOnStatus?: number[];
+  /**
+   * Optional custom environment dictionary (defaults to `process.env`).
+   */
+  env?: Record<string, string | undefined>;
+  /**
+   * Optional hook invoked whenever an exhausted key rotates to the next healthy key.
+   */
+  onKeyRotate?: (event: KeyRotationEvent) => void | Promise<void>;
+}
+
+export type ApiKeyPoolInput = string | string[] | ApiKeyPoolConfig;
+
 export type RequestSuccessContext = SuccessContext;
 export type RequestFailureContext = FailureContext;
 
@@ -135,8 +183,16 @@ export interface SmoothFetchConfig<T = unknown> {
    * Must be a positive finite number.
    */
   timeoutMs?: number;
+  /**
+   * Multi-key / multi-environment API key pool with automatic failover on rate/quota limits
+   * (`429`, `402`, `403`) and automatic `Authorization: Bearer <key>` header injection.
+   * Accepts an env prefix string (e.g. `'OPENAI_KEY_'`), an array of env names/keys
+   * (e.g. `['OPENAI_KEY_1', 'OPENAI_KEY_2']`), or a full `ApiKeyPoolConfig` object.
+   */
+  apiKeys?: ApiKeyPoolInput;
   onRetry?: (context: RetryContext) => void | Promise<void>;
   onCircuitStateChange?: (event: CircuitStateChangeEvent) => void | Promise<void>;
+  onKeyRotate?: (event: KeyRotationEvent) => void | Promise<void>;
   onSuccess?: (context: SuccessContext) => void | Promise<void>;
   onFailure?: (context: FailureContext) => void | Promise<void>;
 }
