@@ -7,10 +7,12 @@ import {
   CircuitBreakerConfig,
 } from "./types.js";
 import { RequestDeduplicator } from "./dedup.js";
+import { ApiKeyPool, injectBearerHeader } from "./keyPool.js";
 
 export * from "./types.js";
 export type { ShouldRetryPredicate } from "./types.js";
 export { CircuitBreakerState } from "./state.js";
+export { ApiKeyPool } from "./keyPool.js";
 
 const BACKOFF_DEFAULTS = {
   baseDelay: 100,
@@ -73,7 +75,7 @@ function getCircuitKey(
   return parsedUrl.hostname;
 }
 
-export function createSmoothFetch<T>(globalConfig: SmoothFetchConfig<T>) {
+export function createSmoothFetch<T>(globalConfig: SmoothFetchConfig<T> = {}) {
   const backoffConfig = {
     baseDelay: globalConfig.backoff?.baseDelay ?? BACKOFF_DEFAULTS.baseDelay,
     maxDelay: globalConfig.backoff?.maxDelay ?? BACKOFF_DEFAULTS.maxDelay,
@@ -89,6 +91,9 @@ export function createSmoothFetch<T>(globalConfig: SmoothFetchConfig<T>) {
   );
   const deduplicator = globalConfig.deduplication
     ? new RequestDeduplicator(globalConfig.deduplication.keyFn)
+    : null;
+  const keyPool = globalConfig.apiKeys
+    ? new ApiKeyPool(globalConfig.apiKeys)
     : null;
 
   return async function smoothFetch(
@@ -129,6 +134,9 @@ export function createSmoothFetch<T>(globalConfig: SmoothFetchConfig<T>) {
       const run = async (): Promise<Response | T> => {
         let prevDelay: number | undefined;
         let attemptCount = 0;
+        let keyRotationsUsed = 0;
+        const maxKeyRotations = keyPool ? Math.max(0, keyPool.size - 1) : 0;
+
         for (let attempt = 0; attempt <= backoffConfig.maxRetries; attempt++) {
           attemptCount = attempt + 1;
           // Pre-flight abort check
@@ -171,8 +179,32 @@ export function createSmoothFetch<T>(globalConfig: SmoothFetchConfig<T>) {
             timeoutId = setTimeout(() => controller?.abort(new Error('Request Timeout')), globalConfig.timeoutMs);
           }
 
+          const activeKey = keyPool ? keyPool.acquireKey() : null;
+          if (activeKey) {
+            currentOptions = injectBearerHeader(currentOptions, activeKey.value);
+          }
+
           try {
             const response = await fetch(url, currentOptions);
+
+            if (keyPool && activeKey && keyPool.shouldRotateOnStatus(response.status)) {
+              const { nextKey, event } = keyPool.quarantineAndRotate(
+                activeKey.index,
+                response.status,
+                response.headers.get('Retry-After'),
+                urlStr,
+                domain
+              );
+              if (event) {
+                safeInvoke(keyPool.onKeyRotate, event);
+                safeInvoke(globalConfig.onKeyRotate, event);
+              }
+              if (nextKey && keyRotationsUsed < maxKeyRotations) {
+                keyRotationsUsed++;
+                attempt--;
+                continue;
+              }
+            }
 
             const defaultRetryable = retryOn.includes(response.status);
             const isRetryable = globalConfig.shouldRetry
