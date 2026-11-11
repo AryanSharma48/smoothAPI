@@ -16,6 +16,7 @@ npm install @codingaryan/smoothapi
 - **Circuit Breaker (FSM):** Isolated per-domain state machine (`CLOSED` → `OPEN` → `HALF_OPEN`).
 - **Smart Retries:** Automatically retries on specific HTTP status codes (e.g., 429, 500, 502, 503, 504) while throwing immediately on client errors (400, 401, 404).
 - **Graceful Fallbacks:** Optionally serve cached or default data instantly when the circuit is `OPEN`.
+- **Multi-Env API Key Pool & Failover:** Automatically discovers multiple keys from `.env` (by prefix or list), injects `Authorization: Bearer <key>`, and immediately switches keys on `429`/`402`/`403` with a 1-day default cooldown.
 - **Request Deduplication:** Automatically couples concurrent identical requests into a single network call.
 - **Request Timeouts:** Configurable timeouts to automatically abort requests that hang indefinitely.
 - **Lifecycle Event Hooks:** Listen to retry attempts and circuit state transitions for logging or telemetry.
@@ -217,6 +218,48 @@ const fetchWithRetry = createSmoothFetch({
 * **Default Behavior**: Deduplicates by URL only (method-agnostic). Concurrent GETs to the same URL are merged.
 * **Error Propagation**: If the network call fails, all waiting callers receive the same error.
 * **Settlement**: Once a request completes, the next call to the same URL triggers a fresh network request.
+
+### Multi-Env API Key Pool & Automatic Failover
+
+When calling rate-limited or quota-capped APIs (such as OpenAI, Anthropic, or Gemini), configure `apiKeys` to automatically inject `Authorization: Bearer <key>` and rotate to the next healthy key whenever a key returns `429` (Rate Limit), `402` (Quota Exceeded), or `403` (Forbidden/Key Limit).
+
+**1. Auto-discover from `.env` by prefix (1 line):**
+
+```typescript
+import { createSmoothFetch } from '@codingaryan/smoothapi';
+
+// Automatically loads OPENAI_KEY_1, OPENAI_KEY_2, ... in natural order
+const llmFetch = createSmoothFetch({ apiKeys: 'OPENAI_KEY_' });
+
+const res = await llmFetch('https://api.openai.com/v1/chat/completions', {
+  method: 'POST',
+  headers: { 'Content-Type': 'application/json' },
+  body: JSON.stringify({
+    model: 'gpt-4o-mini',
+    messages: [{ role: 'user', content: 'Hello!' }],
+  }),
+});
+```
+
+**2. Explicit list or custom cooldown configuration:**
+
+```typescript
+const llmFetch = createSmoothFetch({
+  apiKeys: {
+    keys: ['OPENAI_KEY_1', 'OPENAI_KEY_2'], // Env var names or raw key strings
+    cooldownMs: 86_400_000,                 // Default: 1 day (24h), or Retry-After on 429
+    rotateOnStatus: [429, 402, 403],        // Default status codes triggering rotation
+    onKeyRotate: (event) => {
+      console.warn(
+        `Rotated from ${event.fromLabel} to ${event.toLabel} (HTTP ${event.status}, cooldown ${event.cooldownMs}ms)`
+      );
+    },
+  },
+});
+```
+
+* **Zero-Wait Failover**: Switching to the next healthy key retries immediately without waiting for exponential backoff or tripping the domain circuit breaker.
+* **1-Day Default Cooldown**: Exhausted keys are quarantined for `86,400,000 ms` (24 hours) by default—or the server's `Retry-After` duration on `429`—and automatically recover once the cooldown expires.
 
 ### Lifecycle Event Hooks
 
