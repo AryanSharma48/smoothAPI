@@ -163,6 +163,85 @@ class FailureContext:
 
 
 @dataclass
+class KeyRotationEvent:
+    from_index: int
+    from_label: str
+    to_index: int
+    to_label: str
+    status: int
+    cooldown_ms: int
+    url: str = ""
+    domain: str = ""
+
+    @property
+    def fromIndex(self) -> int:
+        return self.from_index
+
+    @property
+    def fromLabel(self) -> str:
+        return self.from_label
+
+    @property
+    def toIndex(self) -> int:
+        return self.to_index
+
+    @property
+    def toLabel(self) -> str:
+        return self.to_label
+
+    @property
+    def cooldownMs(self) -> int:
+        return self.cooldown_ms
+
+
+ONE_DAY_MS = 24 * 60 * 60 * 1000  # 86_400_000 ms (1 day)
+
+
+@dataclass
+class ApiKeyConfig:
+    keys: list[str] = field(default_factory=list)
+    env_names: list[str] = field(default_factory=list)
+    env_prefix: Optional[str] = None
+    cooldown_ms: int = ONE_DAY_MS
+    rotate_on_status: list[int] = field(default_factory=lambda: [429, 402, 403])
+    env: Optional[dict[str, str]] = None
+    on_key_rotate: Optional[Callable[[KeyRotationEvent], Any]] = None
+
+    # CamelCase aliases for cross-language compatibility
+    envNames: Optional[list[str]] = None
+    envPrefix: Optional[str] = None
+    cooldownMs: Optional[int] = None
+    rotateOnStatus: Optional[list[int]] = None
+    onKeyRotate: Optional[Callable[[KeyRotationEvent], Any]] = None
+
+    def __post_init__(self):
+        if self.envNames is not None:
+            self.env_names = self.envNames
+        if self.envPrefix is not None:
+            self.env_prefix = self.envPrefix
+        if self.cooldownMs is not None:
+            self.cooldown_ms = self.cooldownMs
+        if self.rotateOnStatus is not None:
+            self.rotate_on_status = self.rotateOnStatus
+        if self.on_key_rotate is None and self.onKeyRotate is not None:
+            self.on_key_rotate = self.onKeyRotate
+
+
+def normalize_api_key_config(
+    raw: ApiKeyConfig | list[str] | str | None,
+) -> Optional[ApiKeyConfig]:
+    if raw is None:
+        return None
+    if isinstance(raw, ApiKeyConfig):
+        return raw
+    if isinstance(raw, str):
+        return ApiKeyConfig(env_prefix=raw)
+    if isinstance(raw, (list, tuple)):
+        return ApiKeyConfig(keys=list(raw))
+    raise TypeError(f"Unsupported api_keys configuration type: {type(raw)!r}")
+
+
+@dataclass
 class SmoothConfig:
     backoff: BackoffConfig = field(default_factory=BackoffConfig)
     circuit_breaker: CircuitBreakerConfig = field(default_factory=CircuitBreakerConfig)
@@ -176,21 +255,31 @@ class SmoothConfig:
     deduplication: Optional[DeduplicationConfig] = None
     # Maximum duration in milliseconds before a request attempt is aborted.
     timeout_ms: Optional[int] = None
+    # Multi-key / multi-environment API key pool with automatic failover on rate/quota limits.
+    api_keys: Optional[ApiKeyConfig | list[str] | str] = None
+    apiKeys: Optional[ApiKeyConfig | list[str] | str] = None
     # Lifecycle event hooks
     on_retry: Optional[Callable[[RetryContext], Any]] = None
     on_circuit_state_change: Optional[Callable[[CircuitStateChangeEvent], Any]] = None
+    on_key_rotate: Optional[Callable[[KeyRotationEvent], Any]] = None
     on_success: Optional[Callable[[SuccessContext], Any]] = None
     on_failure: Optional[Callable[[FailureContext], Any]] = None
     onRetry: Optional[Callable[[RetryContext], Any]] = None
     onCircuitStateChange: Optional[Callable[[CircuitStateChangeEvent], Any]] = None
+    onKeyRotate: Optional[Callable[[KeyRotationEvent], Any]] = None
     onSuccess: Optional[Callable[[SuccessContext], Any]] = None
     onFailure: Optional[Callable[[FailureContext], Any]] = None
 
     def __post_init__(self):
+        if self.api_keys is None and self.apiKeys is not None:
+            self.api_keys = self.apiKeys
+        self.api_keys = normalize_api_key_config(self.api_keys)
         if self.on_retry is None and self.onRetry is not None:
             self.on_retry = self.onRetry
         if self.on_circuit_state_change is None and self.onCircuitStateChange is not None:
             self.on_circuit_state_change = self.onCircuitStateChange
+        if self.on_key_rotate is None and self.onKeyRotate is not None:
+            self.on_key_rotate = self.onKeyRotate
         if self.on_success is None and self.onSuccess is not None:
             self.on_success = self.onSuccess
         if self.on_failure is None and self.onFailure is not None:
