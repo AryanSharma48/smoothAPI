@@ -16,6 +16,7 @@ pip install smoothapi-py
 - **Circuit Breaker (FSM):** Isolated state machine (`CLOSED` → `OPEN` → `HALF_OPEN`) per decorated function. Thread-safe execution.
 - **Smart Retries:** Automatically detects HTTP status codes from `requests` and `httpx` exceptions. Retries on retryable codes (429, 500, 502, 503, 504) and re-raises client errors immediately.
 - **Graceful Fallbacks:** Optionally return cached or default data instantly when the circuit is `OPEN`, bypassing network IO entirely.
+- **Multi-Env API Key Pool & Failover:** Automatically discovers multiple keys from environment variables (by prefix or list), injects `Authorization: Bearer <key>`, and immediately switches keys on `429`/`402`/`403` with a 1-day default cooldown.
 - **Request Deduplication:** Automatically merges concurrent identical requests into a single network call (async only).
 - **Request Timeouts:** Configurable timeouts to automatically abort requests that hang indefinitely (async only).
 
@@ -221,6 +222,49 @@ config = SmoothConfig(
 * **Error Propagation**: If the coroutine raises an exception, all waiting callers receive the same exception.
 * **Settlement**: Once a call completes, the next call with the same key triggers a fresh execution.
 * **Sync Functions**: Deduplication only works with async-decorated functions. Sync functions are unaffected.
+
+### Multi-Env API Key Pool & Automatic Failover
+
+When calling rate-limited or quota-capped APIs (such as OpenAI, Anthropic, or Gemini), configure `api_keys` to automatically inject `Authorization: Bearer <key>` into `headers` and rotate to the next healthy key whenever a key hits `429` (Rate Limit), `402` (Quota Exceeded), or `403` (Forbidden/Key Limit).
+
+**1. Auto-discover from `.env` by prefix (1-line decorator):**
+
+```python
+import requests
+from smooth_api import smooth_api
+
+# Automatically loads OPENAI_KEY_1, OPENAI_KEY_2, ... in natural order
+@smooth_api(api_keys="OPENAI_KEY_")
+def ask_llm(prompt: str, headers: dict | None = None):
+    r = requests.post(
+        "https://api.openai.com/v1/chat/completions",
+        headers=headers,
+        json={"model": "gpt-4o-mini", "messages": [{"role": "user", "content": prompt}]},
+    )
+    r.raise_for_status()
+    return r.json()
+```
+
+**2. Explicit list or custom `ApiKeyConfig`:**
+
+```python
+from smooth_api import smooth_api, SmoothConfig, ApiKeyConfig, get_active_api_key
+
+config = SmoothConfig(
+    api_keys=ApiKeyConfig(
+        keys=["OPENAI_KEY_1", "OPENAI_KEY_2"],  # Env var names or raw key strings
+        cooldown_ms=86_400_000,                 # Default: 1 day (24h), or Retry-After on 429
+        rotate_on_status=[429, 402, 403],
+        on_key_rotate=lambda ev: print(
+            f"Rotated {ev.from_label} -> {ev.to_label} (HTTP {ev.status}, cooldown {ev.cooldown_ms}ms)"
+        ),
+    )
+)
+```
+
+* **Automatic Header Injection**: If the decorated function accepts a `headers` argument (or `**kwargs`), `Authorization: Bearer <key>` is merged automatically. SDK wrappers that don't accept `headers` can call `get_active_api_key()` or `get_auth_headers()` inside the decorated function.
+* **Zero-Wait Failover**: Switching to the next healthy key retries immediately without waiting for exponential backoff or tripping the circuit breaker.
+* **1-Day Default Cooldown**: Exhausted keys are quarantined for `86,400,000 ms` (24 hours) by default—or the server's `Retry-After` duration on `429`—and automatically recover once the cooldown expires.
 
 ### Lifecycle Event Hooks
 
