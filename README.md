@@ -7,7 +7,7 @@
 </p>
 
 <p align="center">
-  <b>Retries · Backoff · Circuit Breaking · Deduplication · Fallbacks</b>
+  <b>Retries · Backoff · Circuit Breaking · Multi-Key Rotation · Deduplication · Fallbacks</b>
 </p>
 
 <p align="center">
@@ -81,6 +81,7 @@ async def fetch_user(client: httpx.AsyncClient, user_id: str):
 
 - **Automatic retries** with exponential backoff & equal jitter to avoid hammering recovering servers
 - **Circuit breaking** to block requests to repeatedly failing downstream services
+- **Multi-env API key rotation** to automatically switch LLM/API keys on rate or quota limits (`429`, `402`, `403`) with a 1-day default cooldown
 - **Request deduplication** to merge identical concurrent HTTP requests and save compute resources
 - **Graceful fallbacks** to return safe data when services fail completely
 - **Zero runtime dependencies** to keep your bundle footprint light and environment secure
@@ -153,6 +154,42 @@ const fetchWithRetry = createSmoothFetch({
 - **Default behavior:** Deduplicates by URL only (method-agnostic). Concurrent GETs to the same URL are merged.
 - **Error propagation:** If the network call fails, all waiting callers receive the same error.
 - **Settlement:** Once a request completes, the next call to the same URL triggers a fresh network request.
+
+### Multi-Env API Key Rotation (LLM & Quota Failover)
+
+Define multiple keys in `.env` (e.g. `OPENAI_KEY_1`, `OPENAI_KEY_2`, `OPENAI_KEY_3`) and let SmoothAPI automatically inject `Authorization: Bearer <key>` and fail over immediately when an active key hits its rate or quota limit (`429`, `402`, `403`). Exhausted keys are quarantined for **1 day (24 hours)** by default (or `Retry-After` seconds on `429`) before re-entering the pool.
+
+**TypeScript (1-line prefix auto-discovery):**
+```ts
+import { createSmoothFetch } from '@codingaryan/smoothapi';
+
+const llmFetch = createSmoothFetch({ apiKeys: 'OPENAI_KEY_' });
+
+const res = await llmFetch('https://api.openai.com/v1/chat/completions', {
+  method: 'POST',
+  headers: { 'Content-Type': 'application/json' },
+  body: JSON.stringify({
+    model: 'gpt-4o-mini',
+    messages: [{ role: 'user', content: 'Hello!' }],
+  }),
+});
+```
+
+**Python (1-line decorator shorthand):**
+```python
+import requests
+from smooth_api import smooth_api
+
+@smooth_api(api_keys="OPENAI_KEY_")
+def ask_llm(prompt: str, headers: dict | None = None):
+    r = requests.post(
+        "https://api.openai.com/v1/chat/completions",
+        headers=headers,
+        json={"model": "gpt-4o-mini", "messages": [{"role": "user", "content": prompt}]},
+    )
+    r.raise_for_status()
+    return r.json()
+```
 
 ---
 
@@ -252,9 +289,10 @@ pytest tests/ -v
 - [x] Retry-After header support
 - [x] Request timeout & AbortController support
 - [x] Custom retry strategies (`shouldRetry`)
+- [x] Multi-environment API key pool & automatic quota/rate-limit failover
 
 ### Observability
-- [x] Event & metric hooks (`onRetry`, `onCircuitStateChange`, `onSuccess`, `onFailure`)
+- [x] Event & metric hooks (`onRetry`, `onCircuitStateChange`, `onKeyRotate`, `onSuccess`, `onFailure`)
 - [ ] OpenTelemetry integration
 - [ ] Structured logging support
 
@@ -263,7 +301,7 @@ pytest tests/ -v
 - [x] Next.js example project
 - [x] Express integration examples
 - [x] Browser examples
-- [ ] Benchmark suite
+- [x] Benchmark suite
 
 ### Advanced Security & Performance
 - [x] Request deduplication
