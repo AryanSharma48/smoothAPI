@@ -14,6 +14,8 @@ Our experimental design addresses three primary research questions:
 - **RQ2 (GIL Interaction & Concurrency Scaling):** In Python's PyO3 binding, when does releasing the Global Interpreter Lock (`py.allow_threads`) improve multi-threaded throughput versus introducing synchronization and `Mutex` contention penalties?
 - **RQ3 (End-to-End API Client Translation):** Do microbenchmark speedups translate into measurable throughput, tail-latency (`P50`, `P95`, `P99`), or CPU/memory improvements in a functioning HTTP API client across normal (`200 OK`), intermittent (`429`/`503` retry), and sustained-failure (`OPEN` circuit breaker fast-fail) workloads?
 
+> **Scope Boundary (`v1.6.0`):** Multi-env API key rotation (`ApiKeyPool` / automatic `429`/`402`/`403` quota failover), released in SmoothAPI `v1.6.0` after the frozen benchmark suite (`diff-003`, `perf-001`–`perf-003b`), resides purely in the host TypeScript and Python SDKs without a shared Rust core/FFI path and is intentionally **out of scope** for this empirical study.
+
 ---
 
 ## 2. Phase 0: Canonical Differential Verification (`diff-001` $\to$ `diff-003`)

@@ -67,6 +67,7 @@ To maintain scientific rigor and prevent scope dilution, the following direction
 | *"Does jitter prevent thundering herds / retry storms?"* | Already covered by established cloud architecture and resilience research. |
 | *"Designing new retry-budget algorithms"* | Separate research area (addressed by 2026 retry amplification studies). |
 | *"Treating batching as the primary contribution"* | In real-world API clients, resilience decisions occur per outgoing request; batching will be measured as a dimension, not the primary claim. |
+| **`v1.6.0` Multi-Env API Key Rotation (`ApiKeyPool` / automatic quota failover)** | Introduced in `v1.6.0` after the frozen benchmark suite (`diff-003`, `perf-001`–`perf-003b`); implemented purely in the host TypeScript and Python SDKs without a shared Rust core/FFI path, placing it outside the shared-engine FFI research questions. |
 
 > **Secondary Engineering Evaluation (Non-RQ):** Binary size (`.node` DLLs / `.so`), packaging/installation friction, cold-start latency, and maintenance complexity will be documented as engineering trade-offs rather than academic research questions.
 
@@ -77,9 +78,13 @@ To maintain scientific rigor and prevent scope dilution, the following direction
 | Experiment ID | Focus | Mapped RQ | Status | Link |
 | :---: | :--- | :---: | :---: | :---: |
 | **`exp-001`** | **Baseline In-Process Computation:** Calibrated pure execution across Rust, TS, and Python. | RQ1 (Reference) | **Completed** | [Results](../results/exp-001/) |
-| **`exp-002`** | **FFI Boundary Overhead:** Direct comparison of pure TS vs `Node-API` bridge (`bindings/node`) across single-call and chunked workloads. | RQ1 | **Planned** | `exp-002/` |
-| **`exp-003`** | **Stateful Circuit Breaker Transitions:** Multi-domain state machine evaluation across native and bound runtimes. | RQ1, RQ3 | **Planned** | `exp-003/` |
-| **`exp-004`** | **Realistic API Client & Concurrency:** End-to-end client under local fault injection measuring latency, throughput, and CPU/memory. | RQ2, RQ3 | **Planned** | `exp-004/` |
+| **`diff-001` $\to$ `diff-003`** | **Cross-Language Differential Verification:** Behavioral parity across all 5 implementations (`575/575` normative checks passed). | RQ3 | **Completed** | [diff-003](../results/diff-003-audited/) |
+| **`perf-001` & `perf-001b`** | **5-Way Microbenchmarks & FFI Boundary Decomposition:** Core resilience ops plus `Node-API` and `PyO3` no-op floor (`black_box` validated). | RQ1 | **Completed** | [perf-001](../results/perf-001-microbenchmarks/), [perf-001b](../results/perf-001b-validation/) |
+| **`perf-002`** | **Python GIL & Multi-Threaded Concurrency Scaling:** `1–8` threads comparing `py_native`, `py_pyo3_gil_held`, and `py_pyo3_gil_released`. | RQ1, RQ2 | **Completed** | [perf-002](../results/perf-002-gil-concurrency/) |
+| **`perf-003`** | **End-to-End API Client Workloads:** Local keep-alive HTTP server across `normal_200`, `intermittent_503_429`, and `repeated_failures_cb`. | RQ2 | **Completed** | [perf-003](../results/perf-003-end-to-end/) |
+| **`perf-003b`** | **Fair Fast-Fail Isolation:** Controlling for identical host URL parsing and `Map`/`dict` lookups before checking the circuit breaker. | RQ1, RQ2 | **Completed** | [perf-003b](../results/perf-003b-fair-fast-fail/) |
+| *Batched FFI Crossover* | **Chunked / Batched FFI Calls:** Break-even crossover analysis across batch sizes. | RQ1 | **Optional / Planned** | — |
+| *Engineering Trade-offs* | **Secondary Engineering Evaluation:** `.node`/`.so` binary size, packaging friction, and cold-start latency. | Non-RQ | **Optional / Planned** | — |
 
 ---
 
@@ -88,3 +93,4 @@ To maintain scientific rigor and prevent scope dilution, the following direction
 - **[methodology.md](./methodology.md):** Experimental design, measurement controls, warmup protocols, and fairness limitations.
 - **[experiment-log.md](./experiment-log.md):** Chronological, immutable record of all experiment runs with commit hashes and environment details.
 - **[findings.md](./findings.md):** Verified observations, statistical summaries, and limitations grounded in empirical data.
+- **[results/README.md](../results/README.md):** Index of all recorded machine-readable benchmark artifacts and differential reports.

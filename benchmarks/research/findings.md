@@ -3,6 +3,8 @@
 This document synthesizes all correctness and performance experiments conducted on the SmoothAPI multi-language resilience architecture.
 
 > **Research Integrity Standard:** All claims, tables, and charts in this document are derived from immutable experiment artifacts in [`benchmarks/results/`](../results/README.md). Every historical run (`exp-001`, `diff-001`..`diff-003`, `perf-001`, `perf-001b`, `perf-002`, `perf-003`) is preserved in full.
+>
+> **Scope Boundary (`v1.6.0`):** Multi-env API key rotation (`ApiKeyPool` / automatic quota failover), introduced in `v1.6.0` after the frozen benchmark runs, is implemented purely in the host TypeScript and Python SDKs without a shared Rust core/FFI path and is **out of scope** for this study.
 
 ---
 
