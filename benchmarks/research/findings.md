@@ -14,9 +14,9 @@ Before benchmarking, we built a 5-implementation differential harness ([`benchma
 
 | Experiment ID | Total Checks | Passed | Failed | Key Outcome |
 |---|:---:|:---:|:---:|---|
-| [`diff-001-baseline`](../results/diff-001-baseline/report.json) | 415 | 393 | **22** | Exposed 4 classes of cross-language drift: exponent overflow (`Infinity`/`NaN`/panic), missing `HALF_OPEN` single-probe enforcement in Rust, `429` classification mismatch, and default jitter divergence. |
-| [`diff-002-normalized`](../results/diff-002-normalized/report.json) | 405 (+10 boundary) | 405 | **0** | Unified specification across all 5 implementations (`81/81` normative vectors per implementation). |
-| [`diff-003-audited`](../results/diff-003-audited/report.json) | **575** (+10 boundary) | **575** | **0** | Corrected RFC 9110 `Retry-After: "0"` handling (`0 ms` valid), verified exact cooldown boundaries (`t-1`, `t`, `t+1`), added abandoned `HALF_OPEN` probe recovery (`release_probe()` + lease expiry), and verified all 4 jitter strategies (`115/115` per implementation). |
+| [`diff-001-baseline`](../results/diff-001-baseline/report.json) | 415 | 393 | **22** | Exposed 3 failure classes plus 2 semantic ambiguities (`R04`, `CB09`): 14 exponent-overflow & 64-bit int/float precision boundary mismatches (`B10, B12, B16–B18, B20`), 5 non-RFC `Retry-After` parsing leniencies (`R20–R22`), and 3 missing `HALF_OPEN` single-probe locks in Rust (`CB04`). |
+| [`diff-002-normalized`](../results/diff-002-normalized/report.json) | 405 (+10 boundary) | 405 | **0** | Unified specification across all 5 implementations (`81` normative vectors per implementation). |
+| [`diff-003-audited`](../results/diff-003-audited/report.json) | **575** (+10 boundary) | **575** | **0** | Corrected RFC 9110 `Retry-After: "0"` handling (`0 ms` valid), verified exact cooldown boundaries (`t-1`, `t`, `t+1`), added abandoned `HALF_OPEN` probe recovery (`release_probe()` + lease expiry), and verified all 4 jitter strategies (`115` normative vectors $\times$ 5 implementations + 5 numeric-boundary vectors). |
 
 ---
 
@@ -50,27 +50,27 @@ Before benchmarking, we built a 5-implementation differential harness ([`benchma
 
 ## 3. Experiment 2 (`perf-002`): Python GIL Concurrency & Contention Analysis
 
-- **Data Source:** [`benchmarks/results/perf-002-gil-concurrency/summary.json`](../results/perf-002-gil-concurrency/summary.json)
+- **Data Source:** [`benchmarks/results/perf-002-gil-concurrency/summary.json`](../results/perf-002-gil-concurrency/summary.json) & [`raw.csv`](../results/perf-002-gil-concurrency/raw.csv) *(Barrier-synchronized authoritative dataset matching `exp-003-concurrency.png`)*
 
-| Workload | Threads | `py_native` (ops/sec) | `py_pyo3_gil_held` (ops/sec) | `py_pyo3_gil_released` (ops/sec) | Winner & Ratio (`GIL-held` vs `GIL-released`) |
+| Workload | Threads | `py_native` Median (ops/sec) | `py_pyo3_gil_held` Median (ops/sec) | `py_pyo3_gil_released` Median (ops/sec) | Paired Ratio (`GIL-held` / `GIL-released`) |
 |---|:---:|:---:|:---:|:---:|:---|
-| **`backoff_concurrent`** | 1 | 1.94M | **10.75M** | 5.79M | `GIL-held` (**1.86x** faster than `GIL-released`) |
-| *(Stateless math)* | 2 | 1.67M | **9.62M** | 1.88M | `GIL-held` (**5.12x** faster) |
-| | 4 | 1.66M | **9.43M** | 1.24M | `GIL-held` (**7.60x** faster) |
-| | 8 | 1.63M | **9.68M** | 0.97M | `GIL-held` (**9.98x** faster; **5.94x** vs `py_native`) |
-| **`circuit_independent`** | 1 | 0.77M | **10.97M** | 4.91M | `GIL-held` (**2.23x** faster) |
-| *(Per-thread breaker)* | 2 | 0.24M | **10.17M** | 1.22M | `GIL-held` (**8.36x** faster) |
-| | 4 | 0.23M | **10.17M** | 0.96M | `GIL-held` (**10.58x** faster) |
-| | 8 | 0.22M | **10.27M** | 0.85M | `GIL-held` (**12.11x** faster; **46.0x** vs `py_native`) |
-| **`circuit_shared`** | 1 | 0.70M | **10.89M** | 4.95M | `GIL-held` (**2.20x** faster) |
-| *(Shared breaker)* | 2 | 0.19M | **9.87M** | 1.07M | `GIL-held` (**9.23x** faster) |
-| | 4 | 0.17M | **9.60M** | 0.81M | `GIL-held` (**11.91x** faster) |
-| | 8 | 0.15M | **8.97M** | 0.68M | `GIL-held` (**13.10x** faster; **59.8x** vs `py_native`) |
+| **`backoff_concurrent`** | 1 | 0.85M | **4.81M** | 2.82M | `GIL-held` (**1.63x** median; `5.68x` vs `py_native`) |
+| *(Stateless math)* | 2 | 1.48M | **6.18M** | 2.97M | `GIL-held` (**1.81x** median) |
+| | 4 | 1.74M | **8.58M** | 2.17M | `GIL-held` (**3.97x** median) |
+| | 8 | 1.78M | **8.97M** | 0.97M | `GIL-held` (**8.96x** median; **5.06x** vs `py_native`) |
+| **`circuit_independent`** | 1 | 1.13M | **9.51M** | 4.74M | `GIL-held` (**2.01x** median; `8.33x` vs `py_native`) |
+| *(Per-thread breaker)* | 2 | 1.18M | **9.84M** | 3.07M | `GIL-held` (**3.16x** median) |
+| | 4 | 1.21M | **10.27M** | 1.66M | `GIL-held` (**6.20x** median) |
+| | 8 | 1.20M | **9.84M** | 0.68M | `GIL-held` (**14.44x** median; **8.13x** vs `py_native`) |
+| **`circuit_shared`** | 1 | 1.21M | **9.85M** | 5.30M | `GIL-held` (**1.86x** median; `8.14x` vs `py_native`) |
+| *(Shared breaker)* | 2 | 1.22M | **10.08M** | 3.18M | `GIL-held` (**3.17x** median) |
+| | 4 | 1.18M | **9.97M** | 1.68M | `GIL-held` (**5.94x** median) |
+| | 8 | 1.17M | **9.53M** | 0.71M | `GIL-held` (**13.22x** median; **8.23x** vs `py_native`) |
 
-### Key Mechanism Discovered
-Releasing the GIL around a `2–3 ns` Rust operation is **catastrophically counterproductive**:
-1. Dropping and immediately reacquiring the GIL every `100 ns` forces all worker threads into a tight OS mutex/condvar battle on CPython's GIL (`0.68M–0.97M ops/sec` at 8 threads).
-2. Keeping the GIL held allows the active Python thread to execute **~50,000 PyO3 calls per 5 ms CPython `sys.getswitchinterval()` slice** without GIL transitions, sustaining **`8.97M–10.27M ops/sec`** at 8 threads and naturally serializing access to the shared Rust `Mutex` without cache-line ping-pong.
+### Key Mechanism
+Releasing the GIL around a `2–3 ns` Rust operation is **counterproductive due to GIL contention**:
+1. Dropping and immediately reacquiring the GIL every `~100 ns` forces worker threads into frequent OS mutex/condvar contention on CPython's GIL (`0.68M–0.97M ops/sec` median at 8 threads).
+2. A plausible explanation for the sustained **`8.97M–10.27M ops/sec`** throughput when holding the GIL is that CPython amortizes thread scheduling across its `5 ms` `sys.getswitchinterval()` slice before checking GIL yield requests, avoiding per-call GIL transitions while naturally serializing access to shared Rust state.
 
 ![GIL Concurrency Scaling](./figures/exp-003-concurrency.png)
 
@@ -115,7 +115,7 @@ Releasing the GIL around a `2–3 ns` Rust operation is **catastrophically count
 ### 5.1 Why `perf-003b` Was Necessary
 In `perf-003`, the native packages (`createSmoothFetch` and `@smooth_api`) performed per-request URL parsing (`new URL()` in TS, `urlparse()` in Python), partition-key resolution, and `Map`/`dict` lookups before checking the circuit breaker, while the Rust-backed wrappers (`ts_napi`, `py_pyo3`) invoked a pre-bound `NativeCircuitBreaker` directly.
 
-In `perf-003b-fair-fast-fail`, both Native and Rust-backed paths perform **identical** URL parsing, key extraction, `Map`/`dict` lookups, metadata handling, and fallback construction—differing *only* in the underlying circuit-breaker implementation.
+In `perf-003b-fair-fast-fail`, both Native and Rust-backed paths perform **identical** URL parsing, key extraction, `Map`/`dict` lookups, metadata handling, and fallback construction, differing *only* in the underlying circuit-breaker implementation.
 
 ### 5.2 Comparison: Unmatched Pre-Work (`perf-003`) vs. Fair Equal Path (`perf-003b`)
 
@@ -132,20 +132,40 @@ In `perf-003b-fair-fast-fail`, both Native and Rust-backed paths perform **ident
 
 ## 6. Synthesis of Findings Across All Experiments
 
-1. **Regime 1 — Healthy I/O-Bound Traffic (`normal_200`):**
+1. **Regime 1: Healthy I/O-Bound Traffic (`normal_200`):**
    - Loopback HTTP round-trips cost `~570 µs` in Node.js and `~1,100 µs` in Python. Resilience logic (`0.03–1.35 µs`) is `< 0.12%` of request latency, yielding **1.07x** (TS) and **1.01x** (Python) end-to-end parity.
 
-2. **Regime 2 — Intermittent Failures & OS Timer Granularity (`intermittent_503_429`):**
+2. **Regime 2: Intermittent Failures & OS Timer Granularity (`intermittent_503_429`):**
    - Retry sleeps and OS timer granularity (`15.625 ms` 64 Hz Windows clock tick when Node.js clamps `setTimeout(fn, 0)` to `1 ms`) dominate wall-clock time (`0.99x` in TS; `1.11x` in Python).
 
-3. **Regime 3 — Circuit-Breaker Fast-Fail (`perf-003` vs. `perf-003b`): Amdahl's Law at the Host/FFI Boundary:**
+3. **Regime 3: Circuit-Breaker Fast-Fail (`perf-003` vs. `perf-003b`): Amdahl's Law at the Host/FFI Boundary:**
    - **Controlled Replacement (`perf-003b`):** When the host language still executes per-request URL parsing (`new URL()` in V8 takes `~2.0 µs`; `urllib.parse.urlparse()` + `RLock` + `dict` lookup in Python takes `~3.8 µs`) before calling the Rust circuit breaker, **the throughput speedup collapses to `1.01x` in TypeScript and `0.97x` in Python** (though CPU time per 1,000 requests still drops by **31%** in TS and **18%** in Python).
    - **Pre-Bound / Coarser-Grained Fast-Fail (`perf-003`):** The `2.10x` (TS) and `4.21x` (Python) speedups in `perf-003` occurred because pre-binding the circuit breaker bypassed per-call host URL parsing and `Map`/`dict` lookups, reducing `P50` fast-fail latency from `2.2–3.9 µs` down to `0.6–0.7 µs`.
    - **Architectural Lesson:** Swapping a fine-grained leaf data structure (`CircuitEntry`) for a Rust FFI object while leaving URL parsing and routing maps in the host language yields zero wall-clock throughput gain due to Amdahl's Law. To capture native fast-fail speedups, either pre-bind circuit breakers per endpoint or move key extraction and domain-map routing across the FFI boundary into a single coarse-grained Rust call.
 
 ---
 
-## 7. Final Architectural Recommendations for SmoothAPI
+## 7. Exploratory Engineering Data: Artifact Size & Cold-Start Latency
+
+Measured across 15 fresh subprocess invocations (after 2 warmup runs, with Student-$t$ 95% CIs, $df = 14$) on the Windows 11 AMD64 workstation (`Node.js v22.20.0`, `CPython 3.14.0`). Comparisons are grouped by equivalent entrypoint scope (`21.85 KiB` across 4 `.rs` files in `core/rust/src` is omitted from binary-size rows because it is uncompiled source):
+
+| Scope / Entrypoint | Artifact Type | Footprint on Disk | Cold-Start Load Latency (Mean $\pm$ 95% CI) | Median (ms) |
+|---|---|---|:---:|:---:|
+| **Core JS vs. Node-API Extension** | | | | |
+| Native TS (`packages/smooth-api-ts/dist/*.js`) | Compiled JS (`28.78 KiB` core; `39.97 KiB` total) | `39.97 KiB` (`40,928 B`) | `9.62 ± 0.30 ms` (`import()`) | `9.44 ms` |
+| Node-API Binding (`bindings/node`) | Native `.node` DLL (`win32-x64-msvc`) | `262.00 KiB` (`268,288 B`) | **`4.61 ± 0.17 ms`** (`require()`) | **`4.66 ms`** |
+| **Core Python Resilience vs. Standalone PyO3** | | | | |
+| Native Python Core (`config` + `utils` + `state`) | Pure Python (`20.51 KiB`, no HTTP adapters) | `20.51 KiB` (`21,003 B`) | `102.02 ± 1.76 ms` | `101.95 ms` |
+| Standalone PyO3 (`smoothapi_rs.pyd` + `__init__.py`) | Native `.pyd` C-ext + shim | `291.63 KiB` (`298,627 B`) | **`2.21 ± 0.20 ms`** | **`2.10 ms`** |
+| **Complete Public Python SDK Entrypoint** | | | | |
+| Native Python SDK (`import smooth_api`) | Full package + HTTP transports (`requests`/`httpx`/`aiohttp`) | `65.65 KiB` (`67,226 B` `.py`) | `619.96 ± 9.59 ms` | `615.40 ms` |
+| Python SDK + PyO3 (`import smooth_api, smoothapi_rs`) | Full package + `.pyd` extension | `65.65 KiB` `.py` + `291.63 KiB` `.pyd` | `633.91 ± 12.40 ms` | `626.18 ms` |
+
+- **Observation:** Both compiled Rust FFI artifacts remain under `300 KiB` and load standalone in `2.1–4.7 ms`. In Python, the `~620 ms` full-SDK import time is dominated by eager imports of third-party HTTP libraries (`requests`, `httpx`, `aiohttp`); adding `smoothapi_rs.pyd` adds only `~11–14 ms` on top of the full SDK. The practical trade-off is cross-platform CI packaging (`cibuildwheel` and multi-target `.node` prebuilds) rather than startup latency or disk footprint.
+
+---
+
+## 8. Final Architectural Recommendations for SmoothAPI
 
 1. **Primary Value of Shared Rust Core:** Verifiable cross-language behavioral parity (`575/575` differential checks across 5 implementations, eliminating 22 subtle bugs found in `diff-001`) rather than drop-in leaf-function speedups in I/O-bound clients.
 2. **Coarse-Grained Boundary Design (`perf-003` vs `perf-003b`):** Do not cross FFI solely for a `2–3 ns` leaf check after spending `2,000–3,800 ns` parsing URLs in JS/Python. Either bind a `NativeCircuitBreaker` per client endpoint (`perf-003`, achieving `2.10x–4.21x` fast-fail throughput) or move the domain-keyed registry into Rust.

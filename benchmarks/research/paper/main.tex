@@ -1,0 +1,383 @@
+\documentclass[10pt,twocolumn]{article}
+
+\usepackage[utf8]{inputenc}
+\usepackage[T1]{fontenc}
+\usepackage[margin=0.72in,columnsep=0.24in]{geometry}
+\usepackage{times}
+\usepackage{graphicx}
+\usepackage{booktabs}
+\usepackage{amsmath}
+\usepackage{amssymb}
+\usepackage{array}
+\usepackage{microtype}
+\usepackage{cite}
+\usepackage[font=small,labelfont=bf]{caption}
+\usepackage[hidelinks]{hyperref}
+
+\title{\textbf{Evaluating a Shared Rust-Based Resilience Engine Across TypeScript and Python: FFI Overhead, GIL Concurrency, and Behavioral Equivalence}}
+
+\author{
+  Aryan Sharma \\
+  \textit{SmoothAPI Research} \\
+  \texttt{benchmarks/research/paper}
+}
+
+\date{November 2026}
+
+\begin{document}
+
+\maketitle
+
+\begin{abstract}
+Teams maintaining API resilience SDKs in both TypeScript and Python often face behavioral drift when backoff, jitter, \texttt{Retry-After} parsing, and circuit breakers are implemented independently in each language. Exposing a shared Rust engine through Foreign Function Interface (FFI) bindings (\texttt{Node-API} and \texttt{PyO3}) promises uniform semantics and native execution speed, yet crossing the FFI boundary introduces marshaling, runtime-transition, and lock-contention overhead.
+
+We evaluate \textbf{SmoothAPI} across five matched implementations: Direct Rust (\texttt{rust\_direct}), Native TypeScript (\texttt{ts\_native}), TypeScript calling Rust via Node-API (\texttt{ts\_napi}), Native Python (\texttt{py\_native}), and Python calling Rust via PyO3 (\texttt{py\_pyo3}). Using a 120-vector differential suite, microbenchmarks guarded against LLVM constant propagation, multi-threaded Python runs (1--8 threads), and a keep-alive HTTP client across three traffic regimes, we demonstrate a central architectural result: a shared native core improves cross-language behavioral consistency, while its performance value depends on host-runtime overhead, operation granularity, concurrency semantics, and FFI boundary placement.
+
+Specifically, differential testing uncovered 22 baseline mismatches and 2 semantic ambiguities before reaching 575/575 normative parity. At runtime, \texttt{Node-API} trails V8 TurboFan across all single-call operations, whereas \texttt{PyO3} outpaces CPython~3.14 by more than 5x on backoff and over 12x on circuit-breaker transitions. In multi-threaded Python, releasing the GIL (\texttt{py.allow\_threads}) around nanosecond Rust calls lowers throughput by up to 14.4x relative to holding the GIL. Finally, end-to-end fast-fail speedups obey Amdahl's Law: pre-bound Rust breakers improve throughput by 2.1x--4.2x, whereas keeping URL parsing and map lookups in the host language collapses speedup to parity (1.01x in TypeScript; 0.97x in Python).
+\end{abstract}
+
+\section{Introduction}
+
+HTTP clients in distributed applications rely on retry backoff with jitter, status and \texttt{Retry-After} classification, and domain-partitioned circuit breakers to avoid retry storms and cascading failures~\cite{nygard2018release,brooker2015backoff}. Teams supporting SDKs in both TypeScript and Python must choose between maintaining separate pure-language implementations or consolidating resilience logic into a shared Rust library exposed via \texttt{Node-API}~\cite{napi_rs_2025} and \texttt{PyO3}~\cite{pyo3_2025}.
+
+Unlike numerical kernels or batch process-mining workloads~\cite{kusters2024rust4pm}, client resilience checks execute in nanoseconds per outgoing request. They sit around network I/O, mutate shared per-domain state (\texttt{CLOSED} $\leftrightarrow$ \texttt{OPEN} $\leftrightarrow$ \texttt{HALF\_OPEN}), and run after host-language URL parsing and hash-map lookups. Findings from coarse-grained FFI extensions therefore do not transfer directly to API clients.
+
+We investigate when a shared Rust resilience engine improves the performance and behavioral consistency of TypeScript and Python clients compared with pure native implementations. We organize our study around four research questions:
+\begin{itemize}
+  \item \textbf{RQ1 (Behavioral Equivalence):} Can cross-language differential testing expose latent semantic bugs across native and FFI-bound implementations and verify 100\% normative parity?
+  \item \textbf{RQ2 (Microbenchmark \& FFI Floor):} What is the fixed dispatch cost of \texttt{Node-API} and \texttt{PyO3} relative to V8 TurboFan and CPython 3.14, and which operations cross the break-even point?
+  \item \textbf{RQ3 (Python GIL Concurrency):} Across 1--8 Python threads, when does releasing the GIL (\texttt{py.allow\_threads}) improve throughput versus introducing synchronization overhead?
+  \item \textbf{RQ4 (End-to-End Regimes \& Boundary Granularity):} How do microbenchmark differences translate to an HTTP client under normal (\texttt{200 OK}), retry (\texttt{503}/\texttt{429}), and fast-fail (\texttt{OPEN} circuit) workloads, and how does FFI boundary placement govern speedup under Amdahl's Law?
+\end{itemize}
+
+\textbf{Scope Boundaries.} We exclude generic compute benchmarks unrelated to resilience, and we do not re-evaluate whether retries or circuit breakers improve downstream service availability. We also exclude host-only SDK features added after the benchmark freeze, specifically SmoothAPI \texttt{v1.6.0} multi-environment API key rotation (\texttt{ApiKeyPool} and automatic quota failover). That feature was implemented solely in the TypeScript and Python SDKs after \texttt{diff-003} and \texttt{perf-001}--\texttt{perf-003b} were recorded, with no shared Rust core path.
+
+\textbf{Contributions.} We contribute: (i) a reproducible five-way differential and performance evaluation harness with archived raw artifacts; (ii) paired statistical measurements of \texttt{Node-API} and \texttt{PyO3} dispatch floors against V8 and CPython; (iii) an analysis of GIL-release contention on nanosecond Rust calls across 1--8 threads; and (iv) a controlled isolation study (\texttt{perf-003} vs.\ \texttt{perf-003b}) demonstrating Amdahl's Law at the host/FFI boundary.
+
+\section{Background and Related Work}
+
+\textbf{Shared Rust Cores.} K{\"u}sters and van der Aalst~\cite{kusters2024rust4pm} introduced \texttt{Rust4PM} to expose process-mining algorithms from one Rust library to Java and Python ecosystems, demonstrating reduced duplication for batch log analytics. Schofield and Hodson~\cite{schofield2023benchmark} benchmarked Rust-backed Python extensions for data structures, though later reviews flagged reproducibility gaps due to omitted source code~\cite{amaral2025rust}. Both studies target bulk in-memory data processing rather than nanosecond-scale stateful client middleware across both Node.js and Python.
+
+\textbf{FFI Toolchain Overhead.} Basso do Amaral et al.~\cite{amaral2025rust} compared \texttt{PyO3}, \texttt{cffi}, and \texttt{ctypes} for Python-to-native calls, highlighting safety, boilerplate reduction, and call amortization via chunking. However, their evaluation focused on generic Python call patterns without a matched \texttt{Node-API} (\texttt{napi-rs}) baseline, stateful \texttt{Mutex}-protected transitions, or multi-threaded GIL-release contention~\cite{beazley2010understanding}.
+
+\textbf{Resilience Benchmarking.} Retry backoff with jitter~\cite{brooker2015backoff}, circuit breakers~\cite{nygard2018release}, and RFC~9110 \texttt{Retry-After} headers~\cite{fielding2022rfc9110} underpin resilient HTTP clients. Aderaldo et al.~\cite{aderaldo2024resiliencebench} built \texttt{ResilienceBench} to study how retry and circuit-breaker configurations affect microservice tail latency and failure amplification. Whereas \texttt{ResilienceBench} varies resilience parameters under one implementation, SmoothAPI holds the resilience specification fixed across five runtime paths to isolate the architectural cost of native-language code versus a shared Rust core.
+
+\section{System Architecture and Implementation Matrix}
+
+SmoothAPI evaluates five matched implementations of the same specification:
+\begin{enumerate}
+  \item \texttt{rust\_direct}: Direct Rust execution (\texttt{core/rust}), serving as the native-code reference floor.
+  \item \texttt{ts\_native}: Pure TypeScript running on Node.js V8 TurboFan JIT (\texttt{packages/smooth-api-ts}).
+  \item \texttt{ts\_napi}: TypeScript calling \texttt{core/rust} through \texttt{Node-API} (\texttt{bindings/node}).
+  \item \texttt{py\_native}: Pure Python running on CPython 3.14 bytecode (\texttt{packages/smooth-api-py}).
+  \item \texttt{py\_pyo3}: Python calling \texttt{core/rust} through \texttt{PyO3} (\texttt{bindings/python}, \texttt{smoothapi\_rs}).
+\end{enumerate}
+
+Three core resilience operations are evaluated:
+\begin{itemize}
+  \item \textbf{Backoff Calculation:} Capped exponential progression $\min(d_{\max}, d_{\text{base}} \cdot 2^{\text{attempt}})$ across four jitter modes (\texttt{none}, \texttt{full}, \texttt{equal}, \texttt{decorrelated}) driven by a deterministic seeded PRNG.
+  \item \textbf{Retry Policy Evaluation:} HTTP status classification (\texttt{2xx}, non-retryable \texttt{4xx}, \texttt{429}, \texttt{5xx}), \texttt{max\_retries} bounds, and RFC~9110~\cite{fielding2022rfc9110} \texttt{Retry-After} parsing.
+  \item \textbf{Circuit Breaker State Machine:} Three-state transitions (\texttt{CLOSED} $\leftrightarrow$ \texttt{OPEN} $\leftrightarrow$ \texttt{HALF\_OPEN}) with failure thresholds, cooldown windows, single-probe admission in \texttt{HALF\_OPEN}, lease expiry, and \texttt{release\_probe()} recovery.
+\end{itemize}
+
+\section{Experimental Methodology}
+
+\textbf{Hardware and Software Environment.} All experiments ran on a Windows~11 (\texttt{10.0.26300-SP0}) workstation equipped with an \textbf{AMD Ryzen~7 7435HS} processor (8 physical cores, 16 logical threads) and \textbf{23.69\,GiB} (24\,GB) of RAM. Toolchain and binding versions were \texttt{rustc 1.93.1} (\texttt{--release}), \texttt{smooth-api-core v0.1.0}, \texttt{napi v2} (\texttt{napi4} feature), \texttt{PyO3 v0.23} (\texttt{extension-module}, \texttt{abi3-py310}), \texttt{Node.js v22.20.0}, and \texttt{CPython 3.14.0}.
+
+\textbf{Measurement Controls.} Following JIT benchmarking methodology~\cite{georges2007statistically}, the harness applies three runtime controls:
+\begin{enumerate}
+  \item \textbf{Calibrated Sample Windows:} Iteration counts are scaled per language (\texttt{200M} in Rust down to \texttt{2.5M} in native Python) so each timed round spans hundreds of milliseconds.
+  \item \textbf{Compiler and JIT Guards:} Timed loops follow \texttt{50,000} warmup iterations, and JS/Python outputs feed live sinks. In Rust (\texttt{perf-001b}), both inputs and \texttt{\&mut cb} are wrapped in \texttt{std::hint::black\_box} on every call to prevent LLVM from constant-propagating state transitions across unrolled steps.
+  \item \textbf{Counterbalanced Rotation:} Over $n=5$ rounds, implementation execution order shifts cyclically by $(r - 1) \bmod N$ to distribute thermal drift and background OS scheduling variation evenly.
+\end{enumerate}
+
+\textbf{Statistical Procedures.} Every performance experiment executes $n=5$ counterbalanced rounds, and \textbf{no outliers are discarded}. Because summary files store normal-approximation intervals ($1.96 s/\sqrt{n}$), we recompute all confidence intervals uniformly from raw per-round observations (\texttt{raw.csv}) using the two-sided Student $t$-distribution with $df = n - 1 = 4$ ($t_{0.975,4} = 2.7764$, $\text{CI}_{95\%} = \bar{x} \pm t_{0.975,4} \cdot s / \sqrt{5}$, where $s$ is sample standard deviation). Tables report both the 5-round \textbf{median} and \textbf{mean $\pm$ 95\% CI}. Native-versus-FFI comparisons are evaluated using \textbf{paired round-by-round speedup ratios} and \textbf{paired differences} computed within each round $r \in \{1..5\}$; an observed effect is treated as indistinguishable from parity whenever its paired 95\% CI spans $1.0\text{x}$ (ratio) or $0$ (difference).
+
+\section{Empirical Results}
+
+\subsection{RQ1: Cross-Language Differential Verification}
+
+We executed \texttt{run\_differential.py} across all five implementations against canonical test vectors (\texttt{differential\_vectors.json}). In the audited suite (\texttt{diff-003-audited}), the 120 test vectors consist of \textbf{115 normative vectors} (16 backoff, 12 seeded jitter across 4 modes, 26 retry policy, and 61 circuit-breaker steps) plus \textbf{5 host numeric-boundary vectors} (\texttt{NB01}--\texttt{NB05}) probing integer representation limits above IEEE-754 \texttt{Number.MAX\_SAFE\_INTEGER} ($2^{53}-1$), \texttt{i64::MAX}, and \texttt{u64::MAX}. Executed across 5 implementations, the 115 normative vectors yield \textbf{575 normative checks}, while the 5 boundary vectors record 25 implementation-specific boundary observations (summarized as 10 cross-runtime boundary checks). Table~\ref{tab:diff} tracks progress from baseline to audited parity.
+
+\begin{table}[t]
+\centering
+\caption{Cross-language differential verification across all five implementations.}
+\label{tab:diff}
+\resizebox{\columnwidth}{!}{%
+\begin{tabular}{@{}lccc@{}}
+\toprule
+\textbf{Run ID} & \textbf{Normative Checks} & \textbf{Passed} & \textbf{Failed} \\
+\midrule
+\texttt{diff-001-baseline} & 415 (83 vectors $\times$ 5) & 393 & \textbf{22} \\
+\texttt{diff-002-normalized} & 405 (+10 boundary checks) & 405 & \textbf{0} \\
+\texttt{diff-003-audited} & \textbf{575} (+10 boundary checks) & \textbf{575} & \textbf{0} \\
+\bottomrule
+\end{tabular}%
+}
+\end{table}
+
+Reconciling the archived \texttt{diff-001-baseline} report reveals 22 normative failures across three concrete bug classes plus 2 cross-language semantic ambiguities:
+\begin{enumerate}
+  \item \textbf{Exponent Overflow and 64-Bit Precision Boundaries (14/22 mismatches):} Three float exponent overflows (\texttt{B10}, \texttt{B12}: \texttt{OverflowError} in \texttt{py\_native}, \texttt{NaN} from $0 \times \infty$ in \texttt{ts\_native}) and 11 large-integer precision/overflow divergences above $2^{53}-1$, \texttt{i64::MAX}, and \texttt{u64::MAX} (\texttt{B16}, \texttt{B17}, \texttt{B18}, \texttt{B20}).
+  \item \textbf{Non-RFC \texttt{Retry-After} Parsing Leniency (5/22 mismatches):} In \texttt{R20}--\texttt{R22}, \texttt{ts\_native} and \texttt{py\_native} accepted malformed \texttt{Retry-After} strings violating RFC~9110 \texttt{1*DIGIT} (fractional \texttt{"5.5"}, trailing characters \texttt{"5abc"}, and scientific notation \texttt{"1e3"}).
+  \item \textbf{Missing \texttt{HALF\_OPEN} Single-Probe Lock in Rust (3/22 mismatches):} On \texttt{CB04} step~2, \texttt{rust\_direct}, \texttt{ts\_napi}, and \texttt{py\_pyo3} admitted a second concurrent probe (\texttt{can\_request = true}) while already in \texttt{HALF\_OPEN}.
+  \item \textbf{Two Semantic Ambiguities (\texttt{R04} and \texttt{CB09}):} Unmodified packages disagreed on \texttt{304 Not Modified} classification (\texttt{Terminal} in Rust vs.\ \texttt{Success} in native TS/Python) and whether reading state after cooldown expiry lazily reports \texttt{HALF\_OPEN} or remains \texttt{OPEN}.
+\end{enumerate}
+
+Normalization (\texttt{diff-002}) and auditing (\texttt{diff-003}) resolved these divergences, corrected RFC~9110 \texttt{Retry-After: "0"} handling (\texttt{0\,ms} valid), verified cooldown boundaries ($t-1$, $t$, $t+1$), added \texttt{release\_probe()} with lease expiry, and validated all 4 jitter modes (\textbf{575/575} normative checks passed).
+
+\subsection{RQ2: Microbenchmarks and FFI Boundary Floor}
+
+Table~\ref{tab:micro} reports the 5-round medians, means $\pm$ 95\% Student-$t$ CIs, and paired round-by-round speedup ratios for all core workloads (\texttt{perf-001} and \texttt{perf-001b}). Table~\ref{tab:noop} isolates raw FFI dispatch via \texttt{noop\_native(i64) -> i64}. Figures~\ref{fig:micro_lat}--\ref{fig:micro_spd} plot latency, throughput, and speedup ratios.
+
+\begin{table*}[t]
+\centering
+\caption{Five-implementation microbenchmark latencies (ns/op: median, with mean $\pm$ 95\% Student-$t$ CI underneath) and paired round-by-round speedup ratios (\texttt{perf-001} and \texttt{perf-001b}, $n=5$).}
+\label{tab:micro}
+\resizebox{\textwidth}{!}{%
+\begin{tabular}{@{}lccccccc@{}}
+\toprule
+\textbf{Operation} & \texttt{rust\_direct} & \texttt{ts\_native} & \texttt{ts\_napi} & \texttt{py\_native} & \texttt{py\_pyo3} & \textbf{Paired TS Ratio} & \textbf{Paired Py Ratio} \\
+\midrule
+\texttt{backoff\_deterministic} & \textbf{3.21\,ns} & 45.38\,ns & 113.28\,ns & 552.94\,ns & \textbf{95.07\,ns} & \textbf{0.41x} & \textbf{5.54x} \\
+ & (3.47 $\pm$ 0.67) & (58.04 $\pm$ 35.67) & (134.22 $\pm$ 51.05) & (792.37 $\pm$ 670.51) & (109.77 $\pm$ 38.70) & (0.45 $\pm$ 0.28x) & (7.69 $\pm$ 7.07x) \\
+\midrule
+\texttt{retry\_policy\_evaluation} & \textbf{7.17\,ns} & 24.26\,ns & 802.70\,ns & 429.85\,ns & \textbf{424.83\,ns} & \textbf{0.03x} & \textbf{1.02x} \\
+ & (7.43 $\pm$ 0.82) & (25.06 $\pm$ 3.20) & (792.90 $\pm$ 27.74) & (450.12 $\pm$ 60.24) & (392.02 $\pm$ 88.94) & (0.03 $\pm$ 0.00x) & (1.20 $\pm$ 0.45x) \\
+\midrule
+\texttt{circuit\_breaker\_transitions} & \textbf{2.03\,ns*} & 28.36\,ns & 193.26\,ns & 1350.38\,ns & \textbf{105.63\,ns} & \textbf{0.15x} & \textbf{13.53x} \\
+ & (2.04 $\pm$ 0.03) & (29.42 $\pm$ 3.24) & (194.27 $\pm$ 6.86) & (1369.72 $\pm$ 62.68) & (104.70 $\pm$ 6.75) & (0.15 $\pm$ 0.02x) & (13.11 $\pm$ 0.99x) \\
+\bottomrule
+\multicolumn{8}{@{}l@{}}{\footnotesize *\texttt{perf-001b} measured \texttt{rust\_direct} with per-call \texttt{black\_box(\&mut cb)}; unguarded \texttt{perf-001} measured \texttt{0.38\,ns} due to LLVM constant propagation.}
+\end{tabular}%
+}
+\end{table*}
+
+\begin{table}[t]
+\centering
+\caption{Raw FFI round-trip dispatch floor (\texttt{perf-001b-validation}, $n=5$).}
+\label{tab:noop}
+\resizebox{\columnwidth}{!}{%
+\begin{tabular}{@{}lcc@{}}
+\toprule
+\textbf{Probe} & \textbf{Median (ns)} & \textbf{Mean $\pm$ 95\% CI (ns)} \\
+\midrule
+\texttt{rust\_direct} \texttt{noop} & 1.13 & 1.16 $\pm$ 0.11 \\
+\texttt{ts\_native} \texttt{noop} & 0.90 & 0.94 $\pm$ 0.12 \\
+Node-API \texttt{noop\_native} & \textbf{32.46} & 32.52 $\pm$ 0.96 \\
+\texttt{py\_native} \texttt{noop} & 46.12 & 59.96 $\pm$ 40.07 \\
+PyO3 \texttt{noop\_native} (GIL held) & \textbf{56.30} & 74.03 $\pm$ 51.33 \\
+PyO3 \texttt{noop\_nogil} (GIL released) & 102.54 & 101.84 $\pm$ 4.54 \\
+\bottomrule
+\end{tabular}%
+}
+\end{table}
+
+\begin{figure}[t]
+\centering
+\includegraphics[width=\columnwidth]{../figures/exp-002-latency.png}
+\caption{Core operation latency (ns/op) across all five implementations.}
+\label{fig:micro_lat}
+\end{figure}
+
+\begin{figure}[t]
+\centering
+\includegraphics[width=\columnwidth]{../figures/exp-002-throughput.png}
+\caption{Core operation throughput (ops/sec) across all five implementations.}
+\label{fig:micro_tput}
+\end{figure}
+
+\begin{figure}[t]
+\centering
+\includegraphics[width=\columnwidth]{../figures/exp-002-speedup.png}
+\caption{Speedup ratio of Rust FFI bindings relative to native TypeScript and Python baselines.}
+\label{fig:micro_spd}
+\end{figure}
+
+\textbf{V8 vs.\ CPython Break-Even.} On Node.js, V8 TurboFan compiles retry evaluation (\texttt{24.26\,ns} median) and circuit-breaker transitions (\texttt{28.36\,ns} median) below the \texttt{32.46\,ns} Node-API dispatch floor. Every single-call \texttt{ts\_napi} path is therefore slower than native TypeScript (paired ratios \texttt{0.03x--0.41x}), with optional \texttt{Retry-After} string marshaling pushing \texttt{retry\_policy\_evaluation} to \texttt{802.70\,ns}. On CPython, bytecode execution costs \texttt{430--1,350\,ns}, so PyO3 achieves a \textbf{13.53x} paired median speedup (95\% CI $13.11 \pm 0.99\text{x}$) on circuit-breaker transitions and \textbf{5.54x} median speedup on backoff (though early-round JIT/cache variance widened the backoff CI to $7.69 \pm 7.07\text{x}$), while string-heavy retry evaluation remains at parity (paired CI $1.20 \pm 0.45\text{x}$).
+
+\subsection{RQ3: Python GIL Concurrency and Scaling}
+
+Experiment \texttt{perf-002} evaluated 1, 2, 4, and 8 OS threads synchronized with \texttt{threading.Barrier} across stateless backoff, per-thread breakers, and a shared \texttt{Mutex} breaker (Table~\ref{tab:gil}, Figure~\ref{fig:gil}). All numbers come directly from the authoritative Barrier-synchronized dataset in \texttt{perf-002-gil-concurrency/raw.csv} plotted in Figure~\ref{fig:gil}, superseding an earlier unsynchronized draft summary.
+
+\begin{table*}[t]
+\centering
+\caption{Python multi-threaded throughput (M ops/sec: 5-round median and mean $\pm$ 95\% CI) and paired round-by-round ratios from the authoritative Barrier-synchronized \texttt{perf-002} dataset.}
+\label{tab:gil}
+\resizebox{\textwidth}{!}{%
+\begin{tabular}{@{}lcccccc@{}}
+\toprule
+\textbf{Workload} & \textbf{Thr.} & \texttt{py\_native} & \textbf{GIL Held} & \textbf{GIL Released} & \textbf{Paired Held / Rel.} & \textbf{Paired Held / Native} \\
+\midrule
+\texttt{backoff\_concurrent} & 1 & 0.85M (1.06 $\pm$ 0.47M) & \textbf{4.81M} (6.04 $\pm$ 2.43M) & 2.82M (3.83 $\pm$ 2.13M) & 1.63x (1.65 $\pm$ 0.28x) & 5.68x (5.71 $\pm$ 0.51x) \\
+ & 2 & 1.48M (1.28 $\pm$ 0.37M) & \textbf{6.18M} (5.90 $\pm$ 2.08M) & 2.97M (2.99 $\pm$ 0.70M) & 1.81x (1.95 $\pm$ 0.37x) & 4.64x (4.56 $\pm$ 0.58x) \\
+ & 4 & 1.74M (1.65 $\pm$ 0.17M) & \textbf{8.58M} (8.56 $\pm$ 0.53M) & 2.17M (2.18 $\pm$ 0.11M) & 3.97x (3.92 $\pm$ 0.15x) & 5.18x (5.19 $\pm$ 0.46x) \\
+ & 8 & 1.78M (1.77 $\pm$ 0.08M) & \textbf{8.97M} (8.96 $\pm$ 0.37M) & 0.97M (0.97 $\pm$ 0.04M) & \textbf{8.96x} (9.24 $\pm$ 0.69x) & \textbf{5.06x} (5.07 $\pm$ 0.28x) \\
+\midrule
+\texttt{circuit\_independent} & 1 & 1.13M (1.12 $\pm$ 0.07M) & \textbf{9.51M} (9.07 $\pm$ 1.43M) & 4.74M (4.83 $\pm$ 0.60M) & 2.01x (1.90 $\pm$ 0.41x) & 8.33x (8.07 $\pm$ 0.89x) \\
+ & 2 & 1.18M (1.16 $\pm$ 0.04M) & \textbf{9.84M} (9.56 $\pm$ 0.77M) & 3.07M (3.01 $\pm$ 0.26M) & 3.16x (3.20 $\pm$ 0.44x) & 8.39x (8.24 $\pm$ 0.83x) \\
+ & 4 & 1.21M (1.21 $\pm$ 0.03M) & \textbf{10.27M} (9.74 $\pm$ 1.35M) & 1.66M (1.66 $\pm$ 0.05M) & 6.20x (5.89 $\pm$ 0.94x) & 8.32x (8.06 $\pm$ 1.13x) \\
+ & 8 & 1.20M (1.20 $\pm$ 0.01M) & \textbf{9.84M} (9.78 $\pm$ 0.39M) & 0.68M (0.68 $\pm$ 0.01M) & \textbf{14.44x} (14.42 $\pm$ 0.33x) & \textbf{8.13x} (8.12 $\pm$ 0.31x) \\
+\midrule
+\texttt{circuit\_shared} & 1 & 1.21M (1.22 $\pm$ 0.04M) & \textbf{9.85M} (9.23 $\pm$ 2.45M) & 5.30M (5.36 $\pm$ 0.23M) & 1.86x (1.72 $\pm$ 0.42x) & 8.14x (7.57 $\pm$ 1.95x) \\
+ & 2 & 1.22M (1.20 $\pm$ 0.04M) & \textbf{10.08M} (9.92 $\pm$ 0.78M) & 3.18M (3.19 $\pm$ 0.10M) & 3.17x (3.11 $\pm$ 0.22x) & 8.22x (8.24 $\pm$ 0.59x) \\
+ & 4 & 1.18M (1.19 $\pm$ 0.03M) & \textbf{9.97M} (9.78 $\pm$ 0.75M) & 1.68M (1.68 $\pm$ 0.05M) & 5.94x (5.83 $\pm$ 0.50x) & 8.32x (8.22 $\pm$ 0.54x) \\
+ & 8 & 1.17M (1.18 $\pm$ 0.03M) & \textbf{9.53M} (9.63 $\pm$ 0.78M) & 0.71M (0.71 $\pm$ 0.01M) & \textbf{13.22x} (13.58 $\pm$ 1.04x) & \textbf{8.23x} (8.18 $\pm$ 0.58x) \\
+\bottomrule
+\end{tabular}%
+}
+\end{table*}
+
+\begin{figure}[t]
+\centering
+\includegraphics[width=\columnwidth]{../figures/exp-003-concurrency.png}
+\caption{Multi-threaded Python throughput scaling (1--8 threads) across \texttt{py\_native}, \texttt{py\_pyo3\_gil\_held}, and \texttt{py\_pyo3\_gil\_released}.}
+\label{fig:gil}
+\end{figure}
+
+Holding the GIL outperforms \texttt{py.allow\_threads} across every workload and thread count, reaching paired median speedups of \textbf{8.96x} (\texttt{backoff\_concurrent}), \textbf{14.44x} (\texttt{circuit\_independent}), and \textbf{13.22x} (\texttt{circuit\_shared}) at 8 threads, while beating \texttt{py\_native} by \textbf{5.06x--8.23x}. Releasing and reacquiring the GIL every $\sim 100\,\text{ns}$ adds $+46.24\,\text{ns}$ even without contention (Table~\ref{tab:noop}) and forces threads into OS mutex and condition-variable contention as thread count rises. A plausible explanation for the sustained $8.97\text{M}$--$10.27\text{M\,ops/sec}$ throughput when holding the GIL is that CPython schedules thread yields using its $5\,\text{ms}$ \texttt{sys.getswitchinterval()} timer rather than on every C-extension call, amortizing GIL transitions across long runs of native calls while naturally serializing access to shared Rust state (we did not directly instrument internal interpreter switch events).
+
+\subsection{RQ4: End-to-End API Client Regimes and Boundary Granularity}
+
+Experiment \texttt{perf-003} benchmarked complete HTTP clients against a local keep-alive Node.js server (\texttt{127.0.0.1:3099}) across three scenarios (Table~\ref{tab:e2e}, Figures~\ref{fig:e2e_tput}--\ref{fig:e2e_spd}).
+
+\begin{table*}[t]
+\centering
+\caption{End-to-end HTTP client performance (\texttt{perf-003}, $n=5$ rounds, Student-$t$ 95\% CIs and paired round-by-round speedups).}
+\label{tab:e2e}
+\resizebox{\textwidth}{!}{%
+\begin{tabular}{@{}llcccccc@{}}
+\toprule
+\textbf{Scenario} & \textbf{Impl.} & \textbf{Throughput (req/s: Med., Mean $\pm$ 95\% CI)} & \textbf{P50 (ms)} & \textbf{P95 (ms)} & \textbf{P99 (ms)} & \textbf{CPU/1k (ms)} & \textbf{Paired Speedup} \\
+\midrule
+\texttt{normal\_200} & \texttt{ts\_native} & 1,743.1 (1,650.6 $\pm$ 630.3) & 0.60 & 1.18 & 2.12 & 875.5 & 1.00x \\
+ & \texttt{ts\_napi} & 2,014.1 (1,771.9 $\pm$ 623.5) & 0.57 & 1.01 & 1.76 & 945.0 & 1.06x (1.08 $\pm$ 0.12x) \\
+ & \texttt{py\_native} & 782.7 (886.3 $\pm$ 258.1) & 1.11 & 1.64 & 2.05 & 1,078.1 & 1.00x \\
+ & \texttt{py\_pyo3} & 901.4 (893.7 $\pm$ 234.2) & 1.10 & 1.62 & 1.93 & 1,031.3 & 0.92x (1.03 $\pm$ 0.25x) \\
+\midrule
+\texttt{intermittent\_503\_429} & \texttt{ts\_native} & 68.2 (68.1 $\pm$ 1.2) & 15.44 & 16.30 & 16.71 & 2,173.6 & 1.00x \\
+ & \texttt{ts\_napi} & 67.3 (67.2 $\pm$ 1.1) & 15.43 & 16.27 & 16.64 & 2,048.8 & 0.99x (0.99 $\pm$ 0.03x) \\
+ & \texttt{py\_native} & 318.3 (311.5 $\pm$ 46.8) & 3.30 & 4.63 & 5.14 & 2,225.0 & 1.00x \\
+ & \texttt{py\_pyo3} & 333.8 (344.5 $\pm$ 35.1) & 2.98 & 4.19 & 4.87 & 1,962.5 & 1.04x (1.12 $\pm$ 0.17x) \\
+\midrule
+\texttt{repeated\_failures\_cb} & \texttt{ts\_native} & 281,621 (293,000 $\pm$ 45,831) & 0.0020 & 0.0046 & 0.0083 & 7.84 & 1.00x \\
+ & \texttt{ts\_napi} & \textbf{595,366} (615,820 $\pm$ 131,457) & \textbf{0.0007} & \textbf{0.0014} & \textbf{0.0027} & \textbf{3.76} & \textbf{2.13x} (2.10 $\pm$ 0.30x) \\
+ & \texttt{py\_native} & 192,755 (193,714 $\pm$ 10,763) & 0.0039 & 0.0078 & 0.0090 & 5.00 & 1.00x \\
+ & \texttt{py\_pyo3} & \textbf{798,709} (816,411 $\pm$ 123,534) & \textbf{0.0006} & \textbf{0.0010} & \textbf{0.0013} & \textbf{1.56} & \textbf{4.29x} (4.22 $\pm$ 0.62x) \\
+\bottomrule
+\end{tabular}%
+}
+\end{table*}
+
+\begin{figure}[t]
+\centering
+\includegraphics[width=\columnwidth]{../figures/exp-004-throughput.png}
+\caption{End-to-end throughput across \texttt{normal\_200}, \texttt{intermittent\_503\_429}, and \texttt{repeated\_failures\_cb}.}
+\label{fig:e2e_tput}
+\end{figure}
+
+\begin{figure}[t]
+\centering
+\includegraphics[width=\columnwidth]{../figures/exp-004-latency.png}
+\caption{End-to-end latency percentiles (\texttt{P50}, \texttt{P95}, \texttt{P99}) across scenarios.}
+\label{fig:e2e_lat}
+\end{figure}
+
+\begin{figure}[t]
+\centering
+\includegraphics[width=\columnwidth]{../figures/exp-004-cpu-memory.png}
+\caption{CPU time per 1,000 requests and RSS memory footprint across regimes.}
+\label{fig:e2e_cpu}
+\end{figure}
+
+\begin{figure}[t]
+\centering
+\includegraphics[width=\columnwidth]{../figures/exp-004-speedup.png}
+\caption{Comparison of relative speedup in microbenchmarks versus end-to-end workloads.}
+\label{fig:e2e_spd}
+\end{figure}
+
+\textbf{Normal and Intermittent-Retry Regimes.} In \texttt{normal\_200}, loopback TCP round-trips dominate client overhead, and the paired 95\% CIs span parity ($1.08 \pm 0.12\text{x}$ for TS, $+121.4 \pm 198.8\,\text{req/s}$; $1.03 \pm 0.25\text{x}$ for Python, $+7.4 \pm 176.4\,\text{req/s}$). In \texttt{intermittent\_503\_429}, the local server (\texttt{e2e\_server.mjs}) guarantees deterministic single-retry behavior using per-request query identifiers (\texttt{?id=<round>\_<idx>}) tracked in an in-memory \texttt{seenIds} map: on the first attempt (\texttt{!seenIds.has(id)}), it stores \texttt{id} and replies with \texttt{503} (even indices, triggering a $1\,\text{ms}$ backoff wait) or \texttt{429} with \texttt{Retry-After: 0} (odd indices, $0\,\text{ms}$ wait); on the retry attempt with the same \texttt{id}, it deletes \texttt{id} and returns \texttt{200 OK}, preventing a retry from receiving a second failure. On Windows, Node.js \texttt{setTimeout} clamps $0\,\text{ms}$ waits to $1\,\text{ms}$ and runs against the $64\,\text{Hz}$ ($15.625\,\text{ms}$) OS timer tick, whereas Python \texttt{time.sleep(0)} yields within the current tick. Cross-language throughput between Node.js ($\sim 68\,\text{req/s}$) and Python ($311$--$345\,\text{req/s}$) therefore reflects host timer scheduling rather than resilience overhead; only within-language paired comparisons ($0.99 \pm 0.03\text{x}$ for TS; $1.12 \pm 0.17\text{x}$ for Python) measure the resilience engine, and both span parity.
+
+\textbf{Fair Fast-Fail Isolation (\texttt{perf-003b}).} In \texttt{perf-003}, native clients parsed URLs (\texttt{new URL()} / \texttt{urlparse()}), resolved partition keys, and queried a domain \texttt{Map}/\texttt{dict} on every request, while FFI wrappers held a pre-bound \texttt{NativeCircuitBreaker}. Experiment \texttt{perf-003b} ran both paths with identical pre-breaker host work so only the circuit-breaker implementation differed (Table~\ref{tab:fair}, Figure~\ref{fig:fair}).
+
+\begin{table*}[t]
+\centering
+\caption{Pre-bound fast-fail (\texttt{perf-003}) versus controlled equal-path fast-fail (\texttt{perf-003b}, $n=5$ rounds).}
+\label{tab:fair}
+\resizebox{\textwidth}{!}{%
+\begin{tabular}{@{}lcccccc@{}}
+\toprule
+\textbf{Impl.} & \texttt{perf-003} \textbf{Med. (req/s)} & \texttt{perf-003b} \textbf{Med. / Mean $\pm$ 95\% CI} & \textbf{P50 ($\mu$s)} & \textbf{CPU/1k (ms)} & \texttt{perf-003} \textbf{Paired Spd.} & \texttt{perf-003b} \textbf{Paired Spd.} \\
+\midrule
+\texttt{ts\_native} & 281,621 & 261,916 (265,618 $\pm$ 40,806) & 2.2 & 11.86 & 1.00x & 1.00x \\
+\texttt{ts\_napi} & 595,366 & 269,970 (268,694 $\pm$ 23,279) & 2.3 & \textbf{8.14} & \textbf{2.13x} (2.10 $\pm$ 0.30x) & \textbf{0.96x} (1.03 $\pm$ 0.21x; -31\% CPU) \\
+\texttt{py\_native} & 192,755 & 204,295 (200,889 $\pm$ 7,832) & 3.9 & 5.31 & 1.00x & 1.00x \\
+\texttt{py\_pyo3} & 798,709 & 198,090 (194,038 $\pm$ 16,384) & 3.9 & \textbf{4.38} & \textbf{4.29x} (4.22 $\pm$ 0.62x) & \textbf{0.96x} (0.97 $\pm$ 0.09x; -18\% CPU) \\
+\bottomrule
+\end{tabular}%
+}
+\end{table*}
+
+\begin{figure}[t]
+\centering
+\includegraphics[width=\columnwidth]{../figures/exp-004b-fair-fast-fail.png}
+\caption{Fast-fail throughput difference between \texttt{perf-003} (pre-bound) and \texttt{perf-003b} (equal host URL parsing and \texttt{Map}/\texttt{dict} lookup).}
+\label{fig:fair}
+\end{figure}
+
+By Amdahl's Law~\cite{amdahl1967validity}, when host pre-work $T_{\text{host}}$ ($\sim 2.0\,\mu\text{s}$ in V8; $\sim 3.8\,\mu\text{s}$ in Python) precedes circuit-breaker check $T_{\text{cb}}$, fast-fail speedup is bounded by:
+\begin{equation}
+  S_{\text{e2e}} = \frac{T_{\text{host}} + T_{\text{cb,native}}}{T_{\text{host}} + T_{\text{cb,ffi}}}
+\end{equation}
+Because $T_{\text{host}} \gg T_{\text{cb,native}}$, swapping only the leaf circuit breaker yields $S_{\text{e2e}} \approx 1.0$ (paired 95\% CIs $1.03 \pm 0.21\text{x}$ for TS and $0.97 \pm 0.09\text{x}$ for Python), though CPU time per 1,000 requests drops by 31\% in TS and 18\% in Python. Reaching the 2.13x--4.29x fast-fail speedup from \texttt{perf-003} requires either pre-binding endpoint breakers or moving URL parsing and domain routing across the FFI boundary.
+
+\section{Exploratory Engineering Data: Artifact Footprint and Module Load Overhead}
+
+As exploratory engineering context outside our four core RQs, Table~\ref{tab:eng} reports artifact sizes and cold-start module load times across 15 fresh subprocess invocations (2 warmup runs, Student-$t$ 95\% CIs with $df=14$). To ensure apples-to-apples comparisons, we group measurements by equivalent entrypoint scope and omit uncompiled Rust source size ($21.85\,\text{KiB}$ across 4 files in \texttt{core/rust/src}) from compiled artifact rows.
+
+\begin{table}[t]
+\centering
+\caption{Artifact footprint and cold-start module load latency grouped by equivalent entrypoint scope (15 runs, $df=14$).}
+\label{tab:eng}
+\resizebox{\columnwidth}{!}{%
+\begin{tabular}{@{}lcc@{}}
+\toprule
+\textbf{Scope / Entrypoint} & \textbf{Size} & \textbf{Load: Med. (Mean $\pm$ 95\% CI)} \\
+\midrule
+\multicolumn{3}{@{}l}{\textit{Core JS vs.\ Node-API Extension (No HTTP Adapters)}} \\
+Native TS (\texttt{dist/*.js}) & 39.97\,KiB & 9.44\,ms (9.62 $\pm$ 0.30\,ms) \\
+Node-API (\texttt{.node} DLL) & 262.00\,KiB & \textbf{4.66\,ms} (4.61 $\pm$ 0.17\,ms) \\
+\midrule
+\multicolumn{3}{@{}l}{\textit{Core Python Resilience vs.\ Standalone PyO3}} \\
+Py Core (\texttt{config+utils+state}) & 20.51\,KiB & 101.95\,ms (102.02 $\pm$ 1.76\,ms) \\
+Standalone PyO3 (\texttt{smoothapi\_rs}) & 291.63\,KiB & \textbf{2.10\,ms} (2.21 $\pm$ 0.20\,ms) \\
+\midrule
+\multicolumn{3}{@{}l}{\textit{Complete Public Python SDK (Eager HTTP Transports)}} \\
+Native SDK (\texttt{import smooth\_api}) & 65.65\,KiB & 615.40\,ms (619.96 $\pm$ 9.59\,ms) \\
+SDK + PyO3 (\texttt{smooth\_api + rs}) & 357.28\,KiB & 626.18\,ms (633.91 $\pm$ 12.40\,ms) \\
+\bottomrule
+\end{tabular}%
+}
+\end{table}
+
+Compiled Rust extensions remain under $300\,\text{KiB}$ and load standalone in $2.1$--$4.7\,\text{ms}$. In Python, the $\sim 620\,\text{ms}$ cold-start of the public \texttt{smooth\_api} entrypoint is dominated by eagerly importing third-party HTTP libraries (\texttt{requests}, \texttt{httpx}, and \texttt{aiohttp}); adding \texttt{smoothapi\_rs.pyd} on top of the full SDK increases import time by only $\sim 11$--$14\,\text{ms}$. The primary engineering cost is cross-platform CI packaging (\texttt{cibuildwheel} and multi-target \texttt{.node} prebuilds) rather than startup overhead.
+
+\section{Threats to Validity}
+
+\textbf{Internal Validity.} In \texttt{perf-003}, Windows' 64\,Hz ($15.625\,\text{ms}$) timer tick and Node.js clamping \texttt{setTimeout(fn, 0)} to $1\,\text{ms}$ capped \texttt{intermittent\_503\_429} throughput at $\sim 68\,\text{req/s}$ for both \texttt{ts\_native} and \texttt{ts\_napi}. Cross-language comparisons in this regime are confounded by runtime timer semantics, restricting valid attribution to within-language paired comparisons. Similarly, in \texttt{perf-002}, the \texttt{sys.getswitchinterval()} mechanism is inferred from CPython scheduling design rather than directly instrumented via GIL-switch tracing.
+
+\textbf{External Validity.} All benchmarks ran on a single Windows~11 AMD64 workstation (AMD Ryzen~7 7435HS, 23.69\,GiB RAM) against a local loopback server. Linux or macOS schedulers and higher WAN RTTs ($20$--$200\,\text{ms}$) would alter timer-bound retry rates and further dilute client CPU differences in healthy traffic while leaving in-process fast-fail behavior unchanged.
+
+\textbf{Construct Validity.} End-to-end runs issued sequential HTTP requests per round to isolate per-request latency and CPU without connection-pool queueing; concurrent in-flight HTTP traffic, Node.js event-loop delay under parallel load, batched FFI array calls, and post-freeze host-only features (\texttt{v1.6.0} \texttt{ApiKeyPool}) remain outside this study.
+
+\section{Conclusion}
+
+\textbf{Measured Findings.} Across five matched implementations of SmoothAPI, differential testing exposed 22 baseline mismatches and 2 semantic ambiguities before establishing 575/575 normative parity. In microbenchmarks, \texttt{Node-API} (\texttt{32.46\,ns} floor) is slower than V8 TurboFan (\texttt{0.03x--0.41x}), whereas \texttt{PyO3} (\texttt{56.30\,ns} GIL-held floor) beats CPython~3.14 by \textbf{5.54x} (backoff) and \textbf{13.53x} (circuit breaker). In multi-threaded Python, holding the GIL outperforms \texttt{py.allow\_threads} by \textbf{1.63x--14.44x} across 1--8 threads. End-to-end, pre-bound Rust breakers improve fast-fail throughput by \textbf{2.13x} (TS) and \textbf{4.29x} (Python), but equal-path isolation (\texttt{perf-003b}) reduces throughput speedups to parity (\texttt{0.96x} median; 95\% CIs spanning $1.0\text{x}$) whenever URL parsing and map lookups remain in the host language.
+
+\textbf{Proposed Architectural Recommendations.} Based on these measurements, we recommend that polyglot SDK teams: (1) adopt a shared Rust core primarily for differential behavioral parity across languages and runtime acceleration in Python rather than single-call speedups in V8; (2) draw coarse-grained FFI boundaries that either pre-bind endpoint circuit breakers or move URL parsing and domain-map routing into Rust; (3) keep the GIL held for nanosecond-scale PyO3 calls; and (4) guard mutable Rust state with per-call \texttt{std::hint::black\_box} during microbenchmarking.
+
+\bibliographystyle{IEEEtran}
+\bibliography{references}
+
+\end{document}

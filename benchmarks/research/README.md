@@ -83,8 +83,8 @@ To maintain scientific rigor and prevent scope dilution, the following direction
 | **`perf-002`** | **Python GIL & Multi-Threaded Concurrency Scaling:** `1–8` threads comparing `py_native`, `py_pyo3_gil_held`, and `py_pyo3_gil_released`. | RQ1, RQ2 | **Completed** | [perf-002](../results/perf-002-gil-concurrency/) |
 | **`perf-003`** | **End-to-End API Client Workloads:** Local keep-alive HTTP server across `normal_200`, `intermittent_503_429`, and `repeated_failures_cb`. | RQ2 | **Completed** | [perf-003](../results/perf-003-end-to-end/) |
 | **`perf-003b`** | **Fair Fast-Fail Isolation:** Controlling for identical host URL parsing and `Map`/`dict` lookups before checking the circuit breaker. | RQ1, RQ2 | **Completed** | [perf-003b](../results/perf-003b-fair-fast-fail/) |
-| *Batched FFI Crossover* | **Chunked / Batched FFI Calls:** Break-even crossover analysis across batch sizes. | RQ1 | **Optional / Planned** | — |
-| *Engineering Trade-offs* | **Secondary Engineering Evaluation:** `.node`/`.so` binary size, packaging friction, and cold-start latency. | Non-RQ | **Optional / Planned** | — |
+| *Batched FFI Crossover* | **Chunked / Batched FFI Calls:** Break-even crossover analysis across batch sizes. | RQ1 | **Optional / Planned** | N/A |
+| *Engineering Trade-offs* | **Secondary Engineering Evaluation:** `.node`/`.pyd` binary size, packaging friction, and cold-start latency. | Non-RQ | **Completed** | [findings.md](./findings.md#7-secondary-engineering-evaluation-artifact-size--cold-start-latency) |
 
 ---
 
@@ -93,4 +93,6 @@ To maintain scientific rigor and prevent scope dilution, the following direction
 - **[methodology.md](./methodology.md):** Experimental design, measurement controls, warmup protocols, and fairness limitations.
 - **[experiment-log.md](./experiment-log.md):** Chronological, immutable record of all experiment runs with commit hashes and environment details.
 - **[findings.md](./findings.md):** Verified observations, statistical summaries, and limitations grounded in empirical data.
+- **[paper/paper.md](./paper/paper.md):** Full Markdown manuscript draft synthesizing all findings and engineering trade-offs.
+- **[paper/main.tex](./paper/main.tex):** Two-column IEEE/arXiv LaTeX manuscript paired with [paper/references.bib](./paper/references.bib).
 - **[results/README.md](../results/README.md):** Index of all recorded machine-readable benchmark artifacts and differential reports.

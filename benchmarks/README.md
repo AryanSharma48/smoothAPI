@@ -83,14 +83,14 @@ Each runner can be executed independently with custom iterations and warmups:
 | **Baseline (`exp-001`)** | Pure Rust vs TS vs Python backoff & retry | Rust `2.81 ns` / `5.76 ns` (`46.6x` / `51.1x` faster than Python) | [exp-001](./results/exp-001/summary.json) |
 | **Differential (`diff-003`)** | 5-implementation behavioral parity | **575/575** normative checks passed (resolved 22 baseline bugs) | [diff-003](./results/diff-003-audited/report.json) |
 | **Microbenchmarks (`perf-001`, `perf-001b`)** | Core ops + raw FFI floor | `ts_napi` slower than `ts_native` (`0.03x–0.40x`; `32.46 ns` FFI floor); `py_pyo3` up to `12.78x` faster than `py_native` | [perf-001](./results/perf-001-microbenchmarks/summary.json), [perf-001b](./results/perf-001b-validation/summary.json) |
-| **GIL Scaling (`perf-002`)** | Python `1–8` threads (`GIL held` vs `allow_threads`) | Holding GIL beats `allow_threads` by `1.86x–13.10x` and `py_native` up to `59.8x` | [perf-002](./results/perf-002-gil-concurrency/summary.json) |
+| **GIL Scaling (`perf-002`)** | Python `1–8` threads (`GIL held` vs `allow_threads`) | Holding GIL beats `allow_threads` by `1.63x–14.44x` (median paired) and `py_native` by `5.06x–8.23x` at 8 threads | [perf-002](./results/perf-002-gil-concurrency/summary.json) |
 | **End-to-End (`perf-003`)** | Local HTTP client across 3 regimes | `normal_200` I/O-bound (`1.07x` TS / `1.01x` Py); `intermittent_503_429` timer-bound (`0.99x` / `1.11x`); pre-bound `repeated_failures_cb` `2.10x` TS / `4.21x` Py | [perf-003](./results/perf-003-end-to-end/summary.json) |
 | **Fair Fast-Fail (`perf-003b`)** | Matched pre-breaker URL parsing & `Map`/`dict` lookup | Throughput collapses to `1.01x` TS / `0.97x` Py (CPU `-31%` / `-18%`), proving Amdahl's Law at host/FFI boundary | [perf-003b](./results/perf-003b-fair-fast-fail/summary.json) |
 
 ### Research Documentation & Result Index
-- [research/README.md](./research/README.md) — Research questions, scope boundaries, and roadmap
-- [research/methodology.md](./research/methodology.md) — Experimental design, controls, and scenario definitions
-- [research/experiment-log.md](./research/experiment-log.md) — Chronological record of all experiment runs
-- [research/findings.md](./research/findings.md) — Full statistical tables, figures, and architectural synthesis
-- [results/README.md](./results/README.md) — Machine-readable artifact index
+- [research/README.md](./research/README.md): Research questions, scope boundaries, and roadmap
+- [research/methodology.md](./research/methodology.md): Experimental design, controls, and scenario definitions
+- [research/experiment-log.md](./research/experiment-log.md): Chronological record of all experiment runs
+- [research/findings.md](./research/findings.md): Full statistical tables, figures, and architectural synthesis
+- [results/README.md](./results/README.md): Machine-readable artifact index
 

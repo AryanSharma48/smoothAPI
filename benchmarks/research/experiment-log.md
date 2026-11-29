@@ -37,7 +37,7 @@ Immutable record of all benchmark runs with environment, commits, commands, and 
 - **Checks:** 415 total checks (83 canonical vectors $\times$ 5 implementations)
 - **Status:** **Completed** (Baseline divergences surfaced)
 - **Output:** [benchmarks/results/diff-001-baseline/](../results/diff-001-baseline/)
-- **Key Results & Anomalies:** `393/415` passed; **22 mismatches** exposed 4 classes of cross-language drift: exponent overflow (`Infinity`/`NaN`/panic), missing `HALF_OPEN` single-probe enforcement in Rust, `429` classification mismatch, and default jitter divergence.
+- **Key Results & Anomalies:** `393/415` passed; **22 mismatches** across 3 failure classes plus 2 semantic ambiguities (`R04` `304 Not Modified` classification and `CB09` lazy `HALF_OPEN` state inspection): 14 exponent-overflow & 64-bit integer/float precision boundary mismatches (`B10, B12, B16–B18, B20`), 5 non-RFC `Retry-After` parsing leniencies (`R20–R22`), and 3 missing `HALF_OPEN` single-probe locks in Rust (`CB04`).
 
 ---
 
@@ -101,7 +101,7 @@ Immutable record of all benchmark runs with environment, commits, commands, and 
 - **Rounds:** 5 rounds synchronized via `threading.Barrier`
 - **Status:** **Completed**
 - **Output:** [benchmarks/results/perf-002-gil-concurrency/](../results/perf-002-gil-concurrency/)
-- **Key Results:** Holding the GIL outperformed `py.allow_threads` by **1.86x–13.10x** across all workloads and thread counts, and beat `py_native` by up to **59.8x** at 8 threads on `circuit_shared` (`8.97M` vs `0.15M ops/sec`). Releasing the GIL on nanosecond Rust calls caused severe OS mutex/condvar contention (`0.68M–0.97M ops/sec` at 8 threads).
+- **Key Results:** Holding the GIL outperformed `py.allow_threads` across all workloads and thread counts (median paired ratios: **1.63x–8.96x** on `backoff_concurrent`, **2.01x–14.44x** on `circuit_independent`, and **1.86x–13.22x** on `circuit_shared`) and beat `py_native` by **8.13x–8.23x** (median) at 8 threads on circuit-breaker workloads (`9.84M` vs `1.20M ops/sec` independent; `9.53M` vs `1.17M ops/sec` shared). Releasing the GIL on nanosecond Rust calls caused severe OS mutex/condvar contention (`0.68M–0.97M ops/sec` median at 8 threads). Note: `benchmarks/results/perf-002-gil-concurrency/raw.csv` (Barrier-synchronized) is the authoritative dataset matching `exp-003-concurrency.png`, superseding an earlier unsynchronized preliminary table draft.
 
 ---
 
