@@ -308,8 +308,7 @@ pytest tests/ -v
 - [ ] Redis-backed circuit breaker state
 - [ ] Bulkhead pattern support
 - [ ] Service health scoring
-- [ ] Go engine for high concurrency and bare metal execution
-
+- [x] Rust engine for high concurrency and bare metal execution
 ---
 
 ## Security
